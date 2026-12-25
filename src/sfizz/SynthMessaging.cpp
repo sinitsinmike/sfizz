@@ -92,7 +92,7 @@ void sfz::Synth::dispatchMessage(Client& client, int delay, const char* path, co
             }
             m.reply(slots);
         } break;
-        MATCH("/sw/last/current", "") { m.reply(instrument.currentSwitch); } break;
+        MATCH("/sw/last/current", "") { m.reply(instrument.activations.getCurrentSwitch()); } break;
         MATCH("/sw/last/&/label", "") { if (auto k = m.sindex(0)) m.reply(instrument.regions->keyswitchLabels.get(*k)); } break;
         //----------------------------------------------------------------------
         MATCH("/cc/slots", "") { m.reply(instrument.regions->usedCCs); } break;

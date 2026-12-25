@@ -54,29 +54,6 @@ void Layer::reserveDelayedReleases()
     delayedSostenutoReleases_.reserve(size);
 }
 
-void Layer::registerLastKeyswitch(int noteNumber) noexcept
-{
-    if (region_.lastKeyswitchRange)
-        keySwitched_ = region_.lastKeyswitchRange->containsWithEnd(static_cast<uint8_t>(noteNumber));
-    else if (region_.lastKeyswitch)
-        keySwitched_ = *region_.lastKeyswitch == noteNumber;
-}
-
-void Layer::resetKeyswitches(absl::optional<uint8_t> currentSwitch) noexcept
-{
-    keySwitched_ = !region_.usesKeySwitches();
-    if (region_.downKeyswitch && midiState_.isNotePressed(*region_.downKeyswitch))
-        keySwitched_ = true;
-
-    if (region_.upKeyswitch && midiState_.isNotePressed(*region_.upKeyswitch))
-        keySwitched_ = false;
-
-    if (currentSwitch)
-        registerLastKeyswitch(*currentSwitch);
-
-    previousKeySwitched_ = !region_.usesPreviousKeySwitches();
-}
-
 void Layer::takeOver(const Layer& previous) noexcept
 {
     const Region& old = previous.region_;

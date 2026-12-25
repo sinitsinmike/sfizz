@@ -17,7 +17,6 @@
 #include <absl/container/flat_hash_map.h>
 #include <absl/container/flat_hash_set.h>
 #include <algorithm>
-#include <tuple>
 
 namespace sfz {
 
@@ -76,19 +75,9 @@ void Instrument::changeGroup(Region& region, int64_t group)
 
 void Instrument::changeActivation(Layer& layer, float tempo, absl::FunctionRef<void(Region&)> change)
 {
-    Region& region = layer.getRegion();
-    const auto keyswitches = [&region] {
-        return std::make_tuple(region.lastKeyswitch, region.lastKeyswitchRange,
-            region.upKeyswitch, region.downKeyswitch, region.previousKeyswitch);
-    };
-
-    const auto previousKeyswitches = keyswitches();
-    change(region);
-    activations.update(layer);
+    change(layer.getRegion());
+    activations.update(layer, &layer.midiState_);
     layer.reserveDelayedReleases();
-    if (keyswitches() != previousKeyswitches)
-        layer.resetKeyswitches(currentSwitch);
-
     layer.syncWithMidiState(tempo);
 }
 
@@ -549,14 +538,9 @@ void Instrument::defineFileCC(int ccNumber, float value) noexcept
 void Instrument::setCurrentSwitch(uint8_t noteValue) noexcept
 {
     if (transposeKeyswitches)
-        currentSwitch = offsetAndClampKey(noteValue, 12 * octaveOffset + noteOffset);
+        activations.setCurrentSwitch(offsetAndClampKey(noteValue, 12 * octaveOffset + noteOffset));
     else
-        currentSwitch = noteValue;
-}
-
-bool Instrument::hasActiveKeyswitch(int noteNumber) const noexcept
-{
-    return !activations.lastKeyswitch[noteNumber].empty();
+        activations.setCurrentSwitch(noteValue);
 }
 
 Layer* Instrument::getLayerById(NumericId<Region> id) const noexcept
