@@ -5,6 +5,7 @@
 // If not, contact the sfizz maintainers at https://github.com/sfztools/sfizz
 
 #pragma once
+#include "Activations.h"
 #include "BitArray.h"
 #include "Region.h"
 #include "Config.h"
@@ -205,6 +206,9 @@ public:
     // them from the region, which messages can change
     BitArray<config::numCCs> usedCCs;
     BitArray<128> pedalCCs;
+
+    // The events that the layer is listed for, which only Activations changes
+    LayerEvents events_;
 
     int sequenceCounter_ { 0 };
     int index_ { 0 };

@@ -103,7 +103,7 @@ struct Synth::Impl final: public Parser::Listener {
         // missing filters, EQs, LFOs and envelopes from
         absl::optional<uint8_t> currentSwitch;
         VoiceManager::PolyphonyGroups polyphonyGroups;
-        ActivationLists activationLists;
+        Activations activations;
         std::vector<Instrument::HeldCC> heldCCs;
         std::vector<std::vector<Instrument::EffectBusPtr>> effectBuses;
         std::vector<Voice> processors;

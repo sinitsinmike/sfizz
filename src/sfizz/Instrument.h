@@ -6,7 +6,7 @@
 
 #pragma once
 
-#include "ActivationLists.h"
+#include "Activations.h"
 #include "BitArray.h"
 #include "CCMap.h"
 #include "Config.h"
@@ -112,7 +112,7 @@ struct Instrument {
     std::atomic<uint64_t> lastUpdate { 0 };
 
     // Layers to look at for each kind of event
-    ActivationLists activationLists;
+    Activations activations;
 
     // Outputs and effect buses; the first index of the buses is the output,
     // then 0 is "main", 1-N are "fx1"-"fxN"
