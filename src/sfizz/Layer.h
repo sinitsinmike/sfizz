@@ -11,6 +11,7 @@
 #include "utility/NumericId.h"
 #include "utility/LeakDetector.h"
 #include <absl/strings/string_view.h>
+#include <atomic>
 #include <utility>
 #include <string>
 #include <vector>
@@ -182,6 +183,20 @@ public:
     bool bpmSwitched_ {};
     bool aftertouchSwitched_ {};
     std::bitset<config::numCCs> ccSwitched_;
+
+    // The voices which play the region. They go on after the layer is removed.
+    void addVoice() const noexcept { numVoices_.fetch_add(1, std::memory_order_relaxed); }
+    // The last thing that a voice does with the layer, which can then be freed
+    void removeVoice() const noexcept { numVoices_.fetch_sub(1, std::memory_order_release); }
+    bool hasVoices() const noexcept { return numVoices_.load(std::memory_order_acquire) > 0; }
+    mutable std::atomic<int> numVoices_ { 0 };
+
+    /**
+     * @brief Take over from the layer that this one replaces: its position in
+     * the sequence, its keyswitches, and the releases that a pedal delays.
+     * Real-time safe.
+     */
+    void takeOver(const Layer& previous) noexcept;
 
     // The modulations of the region, which can be shared with others
     std::shared_ptr<ModulationSet> modulations;

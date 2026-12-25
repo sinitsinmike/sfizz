@@ -31,6 +31,7 @@
 #include <absl/types/span.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <memory>
 #include <string>
 #include <utility>
@@ -74,7 +75,8 @@ struct Instrument {
     uint64_t cycle { 1 };
 
     // Regions and their hierarchy, for the control thread, which owns them and
-    // adds to them while the audio thread plays the ones in `regions`.
+    // changes them while the audio thread plays the ones in `regions`. A removed
+    // region leaves a null layer, so that the others keep their index.
     std::vector<LayerPtr> layers;
     std::vector<RegionSetPtr> sets;
     // The id of the next region
@@ -82,6 +84,7 @@ struct Instrument {
 
     // What the regions make together
     struct RegionTable {
+        // One for each index, null for a removed region
         std::vector<Layer*> layers;
         int numGroups { 0 };
         int numMasters { 0 };
@@ -97,6 +100,16 @@ struct Instrument {
     // can allocate, as some standard libraries do for a map.
     std::unique_ptr<RegionTable> regions { new RegionTable };
     RegionTable controlRegions;
+
+    // The layers that the control thread removed. It frees them once the audio
+    // thread applied the update which removes them and their voices ended.
+    struct RemovedLayer {
+        LayerPtr layer;
+        uint64_t update { 0 };
+    };
+    std::vector<RemovedLayer> removedLayers;
+    // The last update that the audio thread applied
+    std::atomic<uint64_t> lastUpdate { 0 };
 
     // Layers to look at for each kind of event
     ActivationLists activationLists;
@@ -397,10 +410,31 @@ struct Instrument {
     static BitArray<config::numCCs> findUsedCCs(const Region& region);
 
     /**
+     * @brief Call f on each layer, even the removed ones that may still play;
+     * only while the audio thread does not run, or on the control thread
+     */
+    template <class F>
+    void forEachLayer(F&& f)
+    {
+        for (const LayerPtr& layer : layers) {
+            if (layer)
+                f(*layer);
+        }
+
+        for (const RemovedLayer& removed : removedLayers)
+            f(*removed.layer);
+    }
+
+    /**
      * @brief Update the control regions after changing the layers and the
      * preloads. The counts of headers and outputs and the labels stay.
      */
     void updateControlRegions();
+
+    /**
+     * @brief Free the removed layers that the audio thread no longer uses
+     */
+    void freeRemovedLayers();
 
     /**
      * @brief End the smoothing of the controllers
@@ -436,6 +470,7 @@ struct Instrument {
      * loaded and before the audio thread has the layers
      */
     void addPreloads(absl::Span<const LayerPtr> added, FilePool& filePool);
+    void removePreload(const Region& region);
 };
 
 } // namespace sfz

@@ -13,6 +13,7 @@
 #include "Resources.h"
 #include "SIMDHelpers.h"
 #include "utility/Debug.h"
+#include <absl/algorithm/container.h>
 #include <absl/container/flat_hash_map.h>
 #include <absl/container/flat_hash_set.h>
 #include <algorithm>
@@ -161,6 +162,15 @@ void Instrument::addPreloads(absl::Span<const LayerPtr> added, FilePool& filePoo
     }
 }
 
+void Instrument::removePreload(const Region& region)
+{
+    for (Preload& preload : preloads)
+        preload.regions.erase(std::remove(preload.regions.begin(), preload.regions.end(), &region), preload.regions.end());
+
+    preloads.erase(std::remove_if(preloads.begin(), preloads.end(),
+        [](const Preload& preload) { return preload.regions.empty(); }), preloads.end());
+}
+
 void Instrument::updateControlRegions()
 {
     RegionTable& table = controlRegions;
@@ -169,6 +179,9 @@ void Instrument::updateControlRegions()
     table.sustainOrSostenuto.clear();
     for (const LayerPtr& layer : layers) {
         table.layers.push_back(layer.get());
+        if (!layer)
+            continue;
+
         table.usedCCs = table.usedCCs | layer->usedCCs;
         table.sustainOrSostenuto = table.sustainOrSostenuto | layer->pedalCCs;
     }
@@ -178,6 +191,15 @@ void Instrument::updateControlRegions()
         samples.insert(preload.data.get());
 
     table.numPreloadedSamples = samples.size();
+}
+
+void Instrument::freeRemovedLayers()
+{
+    const uint64_t applied = lastUpdate.load(std::memory_order_acquire);
+    removedLayers.erase(std::remove_if(removedLayers.begin(), removedLayers.end(),
+        [applied](const RemovedLayer& removed) {
+            return removed.update <= applied && !removed.layer->hasVoices();
+        }), removedLayers.end());
 }
 
 void Instrument::resetSmoothers() noexcept
@@ -194,7 +216,8 @@ void Instrument::beginCycle(unsigned numFrames) noexcept
 
 void Instrument::endCycle() noexcept
 {
-    // The sets of the added regions take part if one of their voices plays
+    // Only go through the voices which still play for the sets of the added
+    // regions: the control thread can free the others
     modulations->endCycle(cycle);
     forEachActiveVoice([this](Voice& voice) { voice.getLayer()->modulations->endCycle(cycle); });
 }
@@ -345,9 +368,7 @@ void Instrument::setSampleRate(double sampleRate)
 
     // Those of the file, then those of the regions added since
     modulations->setSampleRate(sampleRate);
-    for (const LayerPtr& layer : layers)
-        layer->modulations->setSampleRate(sampleRate);
-
+    forEachLayer([sampleRate](Layer& layer) { layer.modulations->setSampleRate(sampleRate); });
     for (auto& outputBuses : effectBuses) {
         for (auto& bus : outputBuses) {
             if (bus)
@@ -363,9 +384,7 @@ void Instrument::setSamplesPerBlock(int samplesPerBlock) noexcept
         voice.setSamplesPerBlock(samplesPerBlock);
 
     modulations->setSamplesPerBlock(samplesPerBlock);
-    for (const LayerPtr& layer : layers)
-        layer->modulations->setSamplesPerBlock(samplesPerBlock);
-
+    forEachLayer([samplesPerBlock](Layer& layer) { layer.modulations->setSamplesPerBlock(samplesPerBlock); });
     for (HeldCC& held : heldCCs)
         held.events = MidiState::makeEventVector(samplesPerBlock);
 
@@ -522,19 +541,11 @@ bool Instrument::hasActiveKeyswitch(int noteNumber) const noexcept
 
 Layer* Instrument::getLayerById(NumericId<Region> id) const noexcept
 {
-    const size_t size = layers.size();
-    if (size == 0 || !id.valid())
-        return nullptr;
-
-    // search a sequence of ordered identifiers with potential gaps
-    size_t index = static_cast<size_t>(id.number());
-    index = std::min(index, size - 1);
-
-    while (index > 0 && layers[index]->getRegion().getId().number() > id.number())
-        --index;
-
-    return (layers[index]->getRegion().getId() == id) ?
-        layers[index].get() : nullptr;
+    // The regions which replaced others are not in the order of their ids
+    const auto it = absl::c_find_if(layers, [id](const LayerPtr& layer) {
+        return layer && layer->getRegion().getId() == id;
+    });
+    return id.valid() && it != layers.end() ? it->get() : nullptr;
 }
 
 bool Instrument::VoiceSettings::addRegion(const Region& region) noexcept

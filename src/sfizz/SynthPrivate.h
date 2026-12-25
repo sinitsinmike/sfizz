@@ -84,6 +84,8 @@ struct Synth::Impl final: public Parser::Listener {
     struct InstrumentUpdate {
         // Instrument::number of the instrument to update
         uint64_t instrumentNumber { 0 };
+        // Increases with each update, for Instrument::lastUpdate
+        uint64_t number { 0 };
         // The new polyphony, and the voices to add for it: none if the
         // instrument already has enough
         absl::optional<int> numVoices;
@@ -94,6 +96,7 @@ struct Synth::Impl final: public Parser::Listener {
         // instrument owns the layers (see Instrument::layers).
         std::unique_ptr<Instrument::RegionTable> regions;
         std::vector<Layer*> added;
+        std::vector<Layer*> removed;
         // What the added regions need from the instrument: sw_default,
         // polyphony groups, room in the activation lists, and, only if there
         // are more than before, held CCs, outputs, and voices to take the
@@ -123,9 +126,17 @@ struct Synth::Impl final: public Parser::Listener {
      * @brief Add the regions of an SFZ text to the newest instrument, on the
      * control thread. If one of them can't be loaded, nothing changes.
      *
+     * @param replaced the index of the region that the text replaces with a
+     *                 single one, or none to add the regions after the others
      * @return false if nothing changed
      */
-    bool addRegions(absl::string_view text);
+    bool addRegions(absl::string_view text, absl::optional<size_t> replaced);
+
+    /**
+     * @brief Take a layer of the newest instrument out, on the control thread,
+     * leaving its index empty. It is freed when the audio thread is done with it.
+     */
+    void removeLayer(size_t index, InstrumentUpdate& update);
 
     /**
      * @brief Apply the host settings and the loaded tuning, then switch to
@@ -501,6 +512,8 @@ struct Synth::Impl final: public Parser::Listener {
 
     // Changes of the voices, the preload size and the regions
     Handoff<InstrumentUpdate> updateHandoff_;
+    // Counts the updates, for InstrumentUpdate::number
+    uint64_t updateCount_ { 0 };
 
     // Counts the instruments that started to play out, to find the oldest
     uint64_t retirementCount_ { 0 };

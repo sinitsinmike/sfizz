@@ -160,6 +160,32 @@ public:
      *         them can't be loaded. Nothing changes then.
      */
     bool addRegions(absl::string_view text);
+    /**
+     * @brief Replace a region of the loaded instrument while it plays.
+     *
+     * The text is read like the one of addRegions(), and must have a single
+     * region. It takes the index of the previous one, with its position in the
+     * sequence and its keyswitch state. Without a header above it, it also
+     * stays under the polyphony limits of the headers of the previous one. The
+     * notes that play finish with the previous region.
+     *
+     * @param index the index of the region. It can be one which was removed.
+     * @param text a region, as SFZ text
+     * @return false if there is no such index, or the text can't be used.
+     *         Nothing changes then.
+     */
+    bool replaceRegion(int index, absl::string_view text);
+    /**
+     * @brief Remove a region of the loaded instrument while it plays.
+     *
+     * The other regions keep their index: the one of the removed region stays
+     * empty, and still counts in getNumRegions(). The notes that play finish
+     * with the region.
+     *
+     * @param index the index of the region
+     * @return false if there is no region there
+     */
+    bool removeRegion(int index);
 
     /**
      * @brief Save the loaded instrument to an SFZ file.

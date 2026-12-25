@@ -61,6 +61,16 @@ bool sfz::Sfizz::addRegions(const std::string& text)
     return synth->synth.addRegions(text);
 }
 
+bool sfz::Sfizz::replaceRegion(int index, const std::string& text)
+{
+    return synth->synth.replaceRegion(index, text);
+}
+
+bool sfz::Sfizz::removeRegion(int index)
+{
+    return synth->synth.removeRegion(index);
+}
+
 static sfz::SfzExportMode synthExportMode(sfz::Sfizz::ExportMode mode)
 {
     switch (mode) {

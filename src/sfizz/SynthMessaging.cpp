@@ -60,6 +60,9 @@ void sfz::Synth::dispatchMessage(Client& client, int delay, const char* path, co
         MATCH("/key/slots", "") {
             BitArray<128> slots;
             for (const Layer* layer : instrument.regions->layers) {
+                if (layer == nullptr)
+                    continue;
+
                 const UncheckedRange<uint8_t> keyRange = layer->getRegion().keyRange;
                 for (unsigned key = keyRange.getStart(); key <= keyRange.getEnd(); ++key)
                     slots.set(key);
@@ -75,6 +78,9 @@ void sfz::Synth::dispatchMessage(Client& client, int delay, const char* path, co
         MATCH("/sw/last/slots", "") {
             BitArray<128> slots;
             for (const Layer* layer : instrument.regions->layers) {
+                if (layer == nullptr)
+                    continue;
+
                 const Region& region = layer->getRegion();
                 if (absl::optional<uint8_t> sw = region.lastKeyswitch) {
                     slots.set(*sw);

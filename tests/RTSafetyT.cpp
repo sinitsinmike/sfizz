@@ -723,7 +723,7 @@ TEST_CASE("[RTSafety] Applying a new number of voices and preload size is RT-saf
     synth.getResources().getFilePool().waitForBackgroundLoading();
 }
 
-TEST_CASE("[RTSafety] Adding regions is RT-safe")
+TEST_CASE("[RTSafety] Adding, replacing and removing regions is RT-safe")
 {
     sfz::Synth synth;
     synth.setLogBufferingEnabled(true);
@@ -765,6 +765,11 @@ TEST_CASE("[RTSafety] Adding regions is RT-safe")
     for (int i = 0; i < 100; ++i)
         REQUIRE(synth.addRegions("<region> sample=*sine locc21=64"));
 
+    CHECK(countViolations() == 0);
+
+    REQUIRE(synth.replaceRegion(0, "<region> sample=kick.wav group=5"));
+    REQUIRE(synth.replaceRegion(1, "<region> sample=*triangle trigger=release"));
+    REQUIRE(synth.removeRegion(2));
     CHECK(countViolations() == 0);
 
     synth.getResources().getFilePool().waitForBackgroundLoading();

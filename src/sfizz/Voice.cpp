@@ -585,6 +585,7 @@ bool Voice::startVoice(Instrument& instrument, Layer& layer, int delay, const Tr
 
     impl.instrument_ = &instrument;
     impl.layer_ = &layer;
+    layer.addVoice();
     const Region& region = layer.getRegion();
     impl.region_ = &region;
 
@@ -2221,6 +2222,7 @@ void Voice::reset() noexcept
 {
     Impl& impl = *impl_;
     impl.switchState(State::idle);
+    const Layer* layer = impl.layer_;
     impl.instrument_ = nullptr;
     impl.layer_ = nullptr;
     impl.region_ = nullptr;
@@ -2277,6 +2279,10 @@ void Voice::reset() noexcept
     }
 
     removeVoiceFromRing();
+
+    // The control thread can free the layer from here
+    if (layer != nullptr)
+        layer->removeVoice();
 }
 
 void Voice::takeProcessors(Voice& larger) noexcept

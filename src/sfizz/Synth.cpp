@@ -301,6 +301,9 @@ void Synth::Impl::freeReplacedInstruments()
 {
     instrumentHandoff_.deleteReturned();
     updateHandoff_.deleteReturned();
+    // A sample rate change on another thread goes through the removed layers
+    std::lock_guard<std::mutex> lock { audioSettingsMutex_ };
+    controlInstrument().freeRemovedLayers();
 }
 
 std::unique_ptr<Synth::Impl::InstrumentUpdate> Synth::Impl::startUpdate()
@@ -314,6 +317,7 @@ std::unique_ptr<Synth::Impl::InstrumentUpdate> Synth::Impl::startUpdate()
         update->instrumentNumber = number;
     }
 
+    update->number = ++updateCount_;
     return update;
 }
 
@@ -334,6 +338,10 @@ void Synth::Impl::applyUpdate(InstrumentUpdate& update) noexcept
     // while the file pool still has one
     for (auto& sample : update.samples)
         sample.first->sampleData = std::move(sample.second);
+
+    // The control thread can free the removed layers from here, once their
+    // voices end
+    instrument_->lastUpdate.store(update.number, std::memory_order_release);
 }
 
 void Synth::Impl::applyRegions(InstrumentUpdate& update) noexcept
@@ -352,9 +360,14 @@ void Synth::Impl::applyRegions(InstrumentUpdate& update) noexcept
     // sw_default only sets the keyswitch to start with
     if (update.currentSwitch && !instrument.currentSwitch) {
         instrument.currentSwitch = update.currentSwitch;
-        for (Layer* layer : instrument.regions->layers)
-            layer->registerLastKeyswitch(*instrument.currentSwitch);
+        for (Layer* layer : instrument.regions->layers) {
+            if (layer != nullptr)
+                layer->registerLastKeyswitch(*instrument.currentSwitch);
+        }
     }
+
+    for (Layer* layer : update.removed)
+        instrument.activationLists.remove(*layer);
 
     // The new layers start as if they had seen the events so far
     instrument.activationLists.takeRoom(update.activationLists);
@@ -362,6 +375,10 @@ void Synth::Impl::applyRegions(InstrumentUpdate& update) noexcept
     for (Layer* layer : update.added) {
         layer->resetKeyswitches(instrument.currentSwitch);
         layer->syncWithMidiState(tempo);
+        const size_t index = static_cast<size_t>(layer->getIndex());
+        if (index < instrument.regions->layers.size() && instrument.regions->layers[index] != nullptr)
+            layer->takeOver(*instrument.regions->layers[index]);
+
         instrument.activationLists.add(*layer);
     }
 
@@ -486,8 +503,10 @@ void Synth::Impl::activateInstrument(bool sameFile) noexcept
     // current MIDI state
     instrument.resetSmoothers();
     const float tempo = static_cast<float>(resources_.getBeatClock().getBeatsPerSecond());
-    for (Layer* layer : instrument.regions->layers)
-        layer->syncWithMidiState(tempo);
+    for (Layer* layer : instrument.regions->layers) {
+        if (layer != nullptr)
+            layer->syncWithMidiState(tempo);
+    }
 
     instrument.syncEffectCCs(midiState, ccChangedByHost_);
 
@@ -1194,7 +1213,32 @@ void Synth::Impl::prepareRegions()
     }
 }
 
-bool Synth::Impl::addRegions(absl::string_view text)
+void Synth::Impl::removeLayer(size_t index, InstrumentUpdate& update)
+{
+    Instrument& instrument = controlInstrument();
+    LayerPtr layer = std::move(instrument.layers[index]);
+    Region& region = layer->getRegion();
+
+    // Messages can change the region on the audio thread, but not what this reads
+    if (region.parent != nullptr)
+        region.parent->removeRegion(&region);
+
+    instrument.removePreload(region);
+    const auto ofRegion = [&region](const std::pair<Region*, FileDataPtr>& sample) { return sample.first == &region; };
+    update.samples.erase(std::remove_if(update.samples.begin(), update.samples.end(), ofRegion), update.samples.end());
+
+    // The audio thread never sees a layer which was still waiting in the update
+    const auto waiting = absl::c_find(update.added, layer.get());
+    if (waiting != update.added.end()) {
+        update.added.erase(waiting);
+        return;
+    }
+
+    update.removed.push_back(layer.get());
+    instrument.removedLayers.push_back({ std::move(layer), update.number });
+}
+
+bool Synth::Impl::addRegions(absl::string_view text, absl::optional<size_t> replaced)
 {
     // Runs on the control thread while the audio thread may render: the regions
     // are made here, and the audio thread adds them to the instrument it plays
@@ -1223,8 +1267,8 @@ bool Synth::Impl::addRegions(absl::string_view text)
 
     const size_t numRegions = source->layers.size();
     bool success = !otherHeaderFound_ && (loaderParsesPermissively || parser_.getErrorCount() == 0);
-    if (success && numRegions == 0) {
-        logger.log(LogMessage::Error, "Expected at least one region");
+    if (success && (replaced ? numRegions != 1 : numRegions == 0)) {
+        logger.log(LogMessage::Error, "Expected %s region, found %zu", replaced ? "one" : "at least one", numRegions);
         success = false;
     }
 
@@ -1243,8 +1287,24 @@ bool Synth::Impl::addRegions(absl::string_view text)
     std::unique_ptr<InstrumentUpdate> update = startUpdate();
 
     // Where the regions go
-    for (size_t i = 0; i < numRegions; ++i)
-        source->layers[i]->setIndex(static_cast<int>(instrument.layers.size() + i));
+    if (replaced) {
+        Layer& layer = *source->layers.front();
+        layer.setIndex(static_cast<int>(*replaced));
+        if (const LayerPtr& previous = instrument.layers[*replaced]) {
+            RegionSet* parent = previous->getRegion().parent;
+            if (source->sets.empty() && parent != nullptr) {
+                layer.getRegion().parent = parent;
+                parent->addRegion(&layer.getRegion());
+            }
+
+            removeLayer(*replaced, *update);
+        }
+    } else {
+        for (size_t i = 0; i < numRegions; ++i)
+            source->layers[i]->setIndex(static_cast<int>(instrument.layers.size() + i));
+
+        instrument.layers.resize(instrument.layers.size() + numRegions);
+    }
 
     // Their modulations, apart from those that the audio thread uses
     auto modulations = std::make_shared<ModulationSet>(resources_, instrument.voiceManager, instrument.curves);
@@ -1288,7 +1348,10 @@ bool Synth::Impl::addRegions(absl::string_view text)
     instrument.unknownOpcodes = std::move(source->unknownOpcodes);
     instrument.addPreloads(source->layers, resources_.getFilePool());
     std::move(source->sets.begin(), source->sets.end(), std::back_inserter(instrument.sets));
-    std::move(source->layers.begin(), source->layers.end(), std::back_inserter(instrument.layers));
+    for (LayerPtr& layer : source->layers) {
+        const auto index = static_cast<size_t>(layer->getIndex());
+        instrument.layers[index] = std::move(layer);
+    }
     building_.reset();
 
     instrument.updateControlRegions();
@@ -1311,7 +1374,33 @@ bool Synth::Impl::addRegions(absl::string_view text)
 
 bool Synth::addRegions(absl::string_view text)
 {
-    return impl_->addRegions(text);
+    return impl_->addRegions(text, {});
+}
+
+bool Synth::replaceRegion(int index, absl::string_view text)
+{
+    if (index < 0 || index >= getNumRegions())
+        return false;
+
+    return impl_->addRegions(text, static_cast<size_t>(index));
+}
+
+bool Synth::removeRegion(int index)
+{
+    if (index < 0 || getLayerView(index) == nullptr)
+        return false;
+
+    Impl& impl = *impl_;
+    impl.freeReplacedInstruments();
+    std::lock_guard<std::mutex> lock { impl.audioSettingsMutex_ };
+    std::unique_ptr<Impl::InstrumentUpdate> update = impl.startUpdate();
+    impl.removeLayer(static_cast<size_t>(index), *update);
+
+    Instrument& instrument = impl.controlInstrument();
+    instrument.updateControlRegions();
+    update->regions = absl::make_unique<Instrument::RegionTable>(instrument.controlRegions);
+    impl.updateHandoff_.publish(std::move(update));
+    return true;
 }
 
 void Synth::Impl::updateOversampling(Instrument& instrument)
@@ -1980,7 +2069,8 @@ void Synth::hdPitchWheel(int delay, float normalizedPitch) noexcept
     impl.resources_.getMidiState().pitchBendEvent(delay, normalizedPitch);
 
     for (Layer* layer : impl.instrument_->regions->layers) {
-        layer->registerPitchWheel(normalizedPitch);
+        if (layer != nullptr)
+            layer->registerPitchWheel(normalizedPitch);
     }
 
     impl.forEachActiveVoice([&](Voice& voice) {
@@ -1995,8 +2085,10 @@ void Synth::programChange(int delay, int program) noexcept
     Impl& impl = *impl_;
     impl.adoptPendingInstrument();
     impl.resources_.getMidiState().programChangeEvent(delay, program);
-    for (Layer* layer : impl.instrument_->regions->layers)
-        layer->registerProgramChange(program);
+    for (Layer* layer : impl.instrument_->regions->layers) {
+        if (layer != nullptr)
+            layer->registerProgramChange(program);
+    }
 }
 
 
@@ -2015,7 +2107,8 @@ void Synth::hdChannelAftertouch(int delay, float normAftertouch) noexcept
     impl.resources_.getMidiState().channelAftertouchEvent(delay, normAftertouch);
 
     for (Layer* layer : impl.instrument_->regions->layers) {
-        layer->registerAftertouch(normAftertouch);
+        if (layer != nullptr)
+            layer->registerAftertouch(normAftertouch);
     }
 
     impl.forEachActiveVoice([&](Voice& voice) {
@@ -2487,6 +2580,9 @@ void Synth::Impl::resetAllControllers(int delay) noexcept
     });
 
     for (Layer* layer : instrument_->regions->layers) {
+        if (layer == nullptr)
+            continue;
+
         for (int cc = 0; cc < config::numCCs; ++cc)
             layer->updateCCState(cc, defaultCCValues[cc]);
     }
